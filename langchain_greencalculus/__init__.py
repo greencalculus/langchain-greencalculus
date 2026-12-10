@@ -15,7 +15,7 @@ from langchain_greencalculus.tools import (
     ShipFuelEUCalculator,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "EmissionFactorLookup",
