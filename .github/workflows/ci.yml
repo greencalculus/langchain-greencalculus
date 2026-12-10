@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Python 3.9 is still supported (requires-python >=3.9) but the Ubuntu 26.04
+    # image behind ubuntu-latest has no 3.9 build, so that one job stays on 24.04.
+    runs-on: ${{ matrix.python == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
