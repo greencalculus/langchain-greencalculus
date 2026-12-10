@@ -1,4 +1,4 @@
-"""LangChain's own conformance suite, run against all five tools.
+"""LangChain's own conformance suite, run against all six tools.
 
 These are not our tests — they are `langchain-tests`, the suite LangChain
 publishes so an integration can be checked against langchain-core's interfaces
@@ -21,6 +21,7 @@ from langchain_greencalculus import (
     EmissionsCalculator,
     ShipCIICalculator,
     ShipEUETSCalculator,
+    ShipFuelEUCalculator,
 )
 
 UK_GRID = "grid.gbr.electricity.location_based"
@@ -121,3 +122,23 @@ class _ETS:
 
 class TestETSUnit(_ETS, ToolsUnitTests): ...
 class TestETSIntegration(_ETS, ToolsIntegrationTests): ...
+
+
+class _FEU:
+    @property
+    def tool_constructor(self) -> Type[BaseTool]:
+        return ShipFuelEUCalculator
+
+    @property
+    def tool_constructor_params(self) -> dict:
+        return {}
+
+    @property
+    def tool_invoke_params_example(self) -> dict:
+        # Example 1 of the Commission's FuelEU guidance (June 2026): 12,000 t HFO + 1,400 t MDO, intensity 91.63722.
+        return {"year": 2025, "fuel": [{"fuel": "hfo", "tonnes": 12000, "voyage": "intra_eu"},
+                                       {"fuel": "mdo_mgo", "tonnes": 1400, "voyage": "intra_eu"}]}
+
+
+class TestFEUUnit(_FEU, ToolsUnitTests): ...
+class TestFEUIntegration(_FEU, ToolsIntegrationTests): ...

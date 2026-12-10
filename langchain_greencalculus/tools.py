@@ -460,10 +460,120 @@ class ShipEUETSCalculator(_Base):
         return "\n".join(out)
 
 
+# --------------------------------------------------------------------------- #
+# FuelEU Maritime
+# --------------------------------------------------------------------------- #
+FeuFuelId = Literal["hfo", "lfo", "mdo_mgo", "lng", "lpg_butane", "lpg_propane", "h2", "nh3", "methanol",
+                    "ethanol", "biodiesel", "hvo", "bio_lng", "bio_methanol", "bio_other", "bio_h2",
+                    "e_diesel", "e_methanol", "e_lng", "e_h2", "e_nh3"]
+FeuVoyage = Literal["intra_eu", "in_eu_port", "eu_to_non_eu", "non_eu_to_eu", "outermost_region", "exempt"]
+FeuEngine = Literal["lng_otto_medium_speed", "lng_otto_slow_speed", "lng_diesel_slow_speed", "lbsi", "fuel_cell", "ice"]
+
+
+class FuelEUFuelLine(BaseModel):
+    fuel: FeuFuelId = Field(description="Fuel by the FuelEU Annex II table. Fossil: hfo, lfo, mdo_mgo, lng, lpg_butane, "
+                                        "lpg_propane, h2, nh3, methanol. Biofuels: ethanol, biodiesel, hvo, bio_lng, "
+                                        "bio_methanol, bio_h2, bio_other. RFNBOs (e-fuels): e_diesel, e_methanol, e_lng, e_h2, e_nh3.")
+    tonnes: float = Field(description="Tonnes of this fuel used on this voyage type in the year.")
+    voyage: FeuVoyage = Field(description="intra_eu (between two EU ports of call), in_eu_port (at berth or within an EU "
+                                          "port), eu_to_non_eu, non_eu_to_eu (Norway and Iceland count as non-EU for FuelEU "
+                                          "for now), outermost_region, exempt (a route a Member State exempted, to 2029).")
+    engine: Optional[FeuEngine] = Field(default=None, description="LNG fuels: the engine, which sets methane slip. "
+                                                                  "Hydrogen and ammonia: fuel_cell or ice.")
+    e_value: Optional[float] = Field(default=None, description="Biofuels only, required: E in g CO2e/MJ from the proof of sustainability.")
+    wtt_gco2e_per_mj: Optional[float] = Field(default=None, description="RFNBOs only, required: the certified well-to-tank factor.")
+    lcv_mj_per_g: Optional[float] = Field(default=None, description="Optional for biofuels and RFNBOs (required for bio_other): documented LCV in MJ/g.")
+
+
+class FuelEUInput(BaseModel):
+    year: int = Field(description="The reporting year, 2025 to 2050.")
+    fuel: List[FuelEUFuelLine] = Field(description="One line per fuel and voyage type, each total given once.")
+    allocation: Optional[Literal["prioritised", "by_voyage"]] = Field(
+        default=None, description="Optional: prioritised (default; lowest-intensity fuel fills the energy in scope first) or by_voyage.")
+    gross_tonnage: Optional[float] = Field(default=None, description="Optional: GT. FuelEU covers ships above 5,000 GT.")
+    shore_power_mwh: Optional[float] = Field(default=None, description="Optional: shore power taken at EU berths, MWh.")
+    banked_surplus_gco2e: Optional[float] = Field(default=None, description="Optional: surplus banked from earlier years, g CO2e.")
+    borrowed_last_year_gco2e: Optional[float] = Field(default=None, description="Optional: surplus borrowed last year, g CO2e (repaid x1.1).")
+    consecutive_deficit_years_before: Optional[int] = Field(
+        default=None, description="Optional: years in a row, just before this one, the ship paid a FuelEU penalty.")
+
+
+class ShipFuelEUCalculator(_Base):
+    """FuelEU Maritime intensity, compliance balance and penalty for a ship's year, every rule cited to the Regulation."""
+
+    name: str = "fueleu_maritime"
+    description: str = (
+        "Work out a ship's FuelEU Maritime result for one year (2025-2050) from the fuel it used split by voyage "
+        "type: the well-to-wake greenhouse-gas intensity of the energy in scope, the year's limit, the compliance "
+        "balance (surplus or deficit) and the penalty in euros, with the Regulation (EU) 2023/1805 article or annex "
+        "behind each rule. Biofuels need their E value and e-fuels their certified well-to-tank factor. Use this "
+        "rather than estimating: the 50% voyage rule, fuel allocation, LNG methane slip and the RFNBO reward change "
+        "the answer. Repeat the citations. Needs a free API key."
+    )
+    args_schema: Type[BaseModel] = FuelEUInput
+
+    def _run(self, year: int, fuel: List[Any], allocation: Optional[str] = None,
+             gross_tonnage: Optional[float] = None, shore_power_mwh: Optional[float] = None,
+             banked_surplus_gco2e: Optional[float] = None, borrowed_last_year_gco2e: Optional[float] = None,
+             consecutive_deficit_years_before: Optional[int] = None,
+             run_manager: Optional[CallbackManagerForToolRun] = None) -> str:
+        if not self.api_key:
+            return ("The FuelEU Maritime calculation needs an API key, so nothing was computed. A free key at "
+                    "https://greencalculus.com/developers/ returns the balance and penalty with every rule cited.")
+        lines_in = []
+        for f in fuel:
+            d = f.model_dump() if isinstance(f, BaseModel) else dict(f)
+            lines_in.append({k: v for k, v in d.items() if v is not None})
+        body: Dict[str, Any] = {"year": year, "fuel": lines_in}
+        if allocation:
+            body["allocation"] = allocation
+        if gross_tonnage:
+            body["ship"] = {"gross_tonnage": gross_tonnage}
+        if shore_power_mwh:
+            body["shore_power_mwh"] = shore_power_mwh
+        flex: Dict[str, Any] = {}
+        if banked_surplus_gco2e:
+            flex["banked_surplus_gco2e"] = banked_surplus_gco2e
+        if borrowed_last_year_gco2e:
+            flex["borrowed_last_year_gco2e"] = borrowed_last_year_gco2e
+        if consecutive_deficit_years_before:
+            flex["consecutive_deficit_years_before"] = consecutive_deficit_years_before
+        if flex:
+            body["flexibility"] = flex
+        try:
+            res = self.gc.calculate("fueleu", **body)
+        except GreenCalculusError as e:
+            return f"Calculation failed ({e.code}): {e.message}"
+        gi = res.get("ghg_intensity") or {}
+        cb = res.get("compliance_balance") or {}
+        pen = res.get("penalty") or {}
+        state = "surplus" if cb.get("surplus") else "deficit"
+        out = [f"{res.get('year')}: intensity {gi.get('actual_gco2e_per_mj')} g CO2e/MJ against a limit of "
+               f"{gi.get('limit_gco2e_per_mj')}; compliance balance {cb.get('tco2e', 0):,.3f} t CO2e ({state})",
+               f"penalty: EUR {pen.get('total_eur', 0):,}; penalty due by {(res.get('deadlines') or {}).get('penalty')}",
+               f"energy in scope {res.get('energy_in_scope_mj', 0):,.0f} MJ, allocation {res.get('allocation')} "
+               f"(the other allocation gives {gi.get('other_allocation_gco2e_per_mj')} g CO2e/MJ)"]
+        if not res.get("covered", True):
+            out.append(f"not covered: {res.get('covered_note')} (if covered: EUR {pen.get('if_covered_eur')})")
+        seen: Dict[str, str] = {}
+        for p in (res.get("parameters") or {}).values():
+            cit = p.get("citation") or {}
+            name = cit.get("source_name") or cit.get("source_id")
+            if name and name not in seen:
+                seen[name] = name
+        if seen:
+            out.append("sources: " + " | ".join(seen.values()))
+        ver = (res.get("meta") or {}).get("gc_version", "n/a")
+        rid = (res.get("receipt") or {}).get("id", "")
+        out.append(f"data version: {ver}" + (f"  receipt: {rid[:16]}…" if rid else ""))
+        return "\n".join(out)
+
+
 __all__ = [
     "EmissionFactorLookup",
     "EmissionFactorSearch",
     "EmissionsCalculator",
     "ShipCIICalculator",
     "ShipEUETSCalculator",
+    "ShipFuelEUCalculator",
 ]
