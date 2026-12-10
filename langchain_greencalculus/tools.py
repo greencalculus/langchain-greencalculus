@@ -360,9 +360,110 @@ class ShipCIICalculator(_Base):
         return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- #
+# EU ETS for shipping
+# --------------------------------------------------------------------------- #
+EtsFuelId = Literal["hfo", "lfo", "mdo_mgo", "lng", "lpg_butane", "lpg_propane", "methanol", "ethanol",
+                    "biodiesel", "hvo", "bio_lng", "bio_methanol", "bio_other", "e_diesel", "e_methanol", "e_lng"]
+Voyage = Literal["intra_eea", "eea_to_third", "third_to_eea", "in_eea_port"]
+LngEngine = Literal["lng_otto_medium_speed", "lng_otto_slow_speed", "lng_diesel_slow_speed", "lbsi"]
+
+
+class EtsFuelLine(BaseModel):
+    fuel: EtsFuelId = Field(description="Fuel, by the EU MRV default-factor table: hfo, lfo, mdo_mgo, lng, lpg_butane, "
+                                        "lpg_propane, methanol, ethanol, biodiesel, hvo, bio_lng, bio_methanol, bio_other, "
+                                        "e_diesel, e_methanol, e_lng.")
+    tonnes: float = Field(description="Tonnes of this fuel used on this voyage type in the year.")
+    voyage: Voyage = Field(description="intra_eea (between two EEA ports of call), eea_to_third (EEA port to a non-EEA "
+                                       "port), third_to_eea (non-EEA port to an EEA port), in_eea_port (within an EEA port).")
+    engine: Optional[LngEngine] = Field(default=None, description="Required for lng, bio_lng and e_lng: the engine sets the methane slip.")
+    sustainable_tonnes: Optional[float] = Field(
+        default=None, description="Biofuels and e-fuels only: tonnes with a proof of sustainability, whose CO2 counts as zero.")
+    derogation: Optional[Literal["outermost_region", "island", "public_service"]] = Field(
+        default=None, description="Only for voyages within one Member State that qualify under Article 12(3-b), (3-d) or (3-c).")
+
+
+class EUETSInput(BaseModel):
+    year: int = Field(description="The reporting year, 2024 to 2030.")
+    fuel: List[EtsFuelLine] = Field(description="One line per fuel and voyage type, each total given once.")
+    ice_class: Optional[bool] = Field(
+        default=None, description="Optional: true for ice class IA, IA Super or equivalent, taking the 5% deduction.")
+    gross_tonnage: Optional[float] = Field(default=None, description="Optional: GT. Ships under 5,000 GT are not in the EU ETS.")
+    offshore: Optional[bool] = Field(default=None, description="Optional: true for an offshore ship (covered from 2027).")
+    eua_price_eur: Optional[float] = Field(
+        default=None, description="Optional: your price for one EU allowance in euros, for a cost. No market price is supplied.")
+
+
+class ShipEUETSCalculator(_Base):
+    """EU ETS allowances for a ship's reporting year, with every rule cited to the Directive and MRV Regulation."""
+
+    name: str = "eu_ets_shipping"
+    description: str = (
+        "Work out the EU ETS allowances a shipping company surrenders for one ship and one year (2024-2030), from "
+        "the fuel it used split by voyage type. Applies the EU rules in their legal order: CO2 (plus methane and "
+        "nitrous oxide from 2026), zero-rated sustainable biofuel CO2, 50% for voyages to or from a non-EEA port, "
+        "the island and outermost-region derogations, 5% off for ice class, then the 40/70/100% phase-in. Returns "
+        "the allowances, the 30 September deadline and the article behind each rule. Use this rather than "
+        "multiplying fuel by a factor yourself: the order of the rules, LNG methane slip and the phase-in change "
+        "the answer. Repeat the citations. Needs a free API key."
+    )
+    args_schema: Type[BaseModel] = EUETSInput
+
+    def _run(self, year: int, fuel: List[Any], ice_class: Optional[bool] = None,
+             gross_tonnage: Optional[float] = None, offshore: Optional[bool] = None,
+             eua_price_eur: Optional[float] = None,
+             run_manager: Optional[CallbackManagerForToolRun] = None) -> str:
+        if not self.api_key:
+            return ("The EU ETS calculation needs an API key, so nothing was computed. A free key at "
+                    "https://greencalculus.com/developers/ returns the allowances with every rule cited.")
+        lines_in = []
+        for f in fuel:
+            d = f.model_dump() if isinstance(f, BaseModel) else dict(f)
+            lines_in.append({k: v for k, v in d.items() if v is not None})
+        body: Dict[str, Any] = {"year": year, "fuel": lines_in}
+        ship: Dict[str, Any] = {}
+        if ice_class:
+            ship["ice_class"] = True
+        if gross_tonnage:
+            ship["gross_tonnage"] = gross_tonnage
+        if offshore:
+            ship["category"] = "offshore"
+        if ship:
+            body["ship"] = ship
+        if eua_price_eur:
+            body["eua_price_eur"] = eua_price_eur
+        try:
+            res = self.gc.calculate("eu-ets", **body)
+        except GreenCalculusError as e:
+            return f"Calculation failed ({e.code}): {e.message}"
+        al = res.get("allowances") or {}
+        out = [f"{res.get('year')}: {al.get('exact', 0):,.3f} allowances (t CO2e), {al.get('whole')} whole; "
+               f"surrender by {res.get('surrender_deadline')}"]
+        if not res.get("covered", True):
+            out.append(f"not covered: {res.get('covered_note')} (if covered: {al.get('if_covered')})")
+        mrv = res.get("mrv_emissions") or {}
+        out.append(f"gases counted: {', '.join(res.get('gases_in_scope') or [])}; MRV total {mrv.get('total_tco2e')} t CO2e "
+                   f"before EU ETS rules; phase-in {round((res.get('phase_in_share') or 0) * 100)}%")
+        if res.get("cost"):
+            out.append(f"cost: EUR {res['cost']['eur']:,.2f} at your EUR {res['cost']['eua_price_eur']} per allowance")
+        seen: Dict[str, str] = {}
+        for p in (res.get("parameters") or {}).values():
+            cit = p.get("citation") or {}
+            name = cit.get("source_name") or cit.get("source_id")
+            if name and name not in seen:
+                seen[name] = name
+        if seen:
+            out.append("sources: " + " | ".join(seen.values()))
+        ver = (res.get("meta") or {}).get("gc_version", "n/a")
+        rid = (res.get("receipt") or {}).get("id", "")
+        out.append(f"data version: {ver}" + (f"  receipt: {rid[:16]}…" if rid else ""))
+        return "\n".join(out)
+
+
 __all__ = [
     "EmissionFactorLookup",
     "EmissionFactorSearch",
     "EmissionsCalculator",
     "ShipCIICalculator",
+    "ShipEUETSCalculator",
 ]
