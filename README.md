@@ -84,6 +84,7 @@ market-based, well-to-tank vs combustion.
 | `EmissionsCalculator` | optional | Quantity × factor. With a key you get a server-side audit trail; without one it multiplies locally **and says so** |
 | `ShipCIICalculator` | yes | A ship's IMO Carbon Intensity Indicator and A–E rating for 2023–2030 from its type, capacity, distance and fuel, with the IMO resolution behind each parameter. Without a key it computes nothing **and says so** |
 | `ShipEUETSCalculator` | yes | The EU ETS allowances a shipping company surrenders for one ship and year (2024–2030), from fuel split by voyage type, with the Directive and MRV Regulation article behind each rule. Without a key it computes nothing **and says so** |
+| `ShipFuelEUCalculator` | yes | A ship's FuelEU Maritime intensity, compliance balance and penalty for one year (2025–2050), from fuel split by voyage type, with the Regulation (EU) 2023/1805 article behind each rule. Without a key it computes nothing **and says so** |
 
 ## Configuration
 
@@ -103,7 +104,7 @@ server-side calculations, and higher rate limits.
 This package runs LangChain's own conformance suite — `ToolsUnitTests` and
 `ToolsIntegrationTests` from
 [`langchain-tests`](https://pypi.org/project/langchain-tests/) — against all
-five tools, sync and async.
+six tools, sync and async.
 
 ```bash
 pip install -e ".[test]" && pytest

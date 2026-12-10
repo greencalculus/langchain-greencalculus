@@ -12,6 +12,7 @@ from langchain_greencalculus.tools import (
     EmissionsCalculator,
     ShipCIICalculator,
     ShipEUETSCalculator,
+    ShipFuelEUCalculator,
 )
 
 __version__ = "0.3.0"
@@ -22,5 +23,6 @@ __all__ = [
     "EmissionsCalculator",
     "ShipCIICalculator",
     "ShipEUETSCalculator",
+    "ShipFuelEUCalculator",
     "__version__",
 ]
