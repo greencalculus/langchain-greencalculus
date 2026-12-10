@@ -13,6 +13,7 @@ from langchain_greencalculus import (
     EmissionFactorSearch,
     EmissionsCalculator,
     ShipCIICalculator,
+    ShipEUETSCalculator,
 )
 
 UK_GRID = "grid.gbr.electricity.location_based"
@@ -139,3 +140,19 @@ def test_keyed_cii_reproduces_classnk_and_cites_imo():
 def test_keyed_cii_passes_the_refusal_through():
     out = ShipCIICalculator().invoke(dict(CLASSNK, year=2031))
     assert out.startswith("Calculation failed") and "2031" in out
+
+
+GD1_EX1 = {"year": 2026, "fuel": [{"fuel": "mdo_mgo", "tonnes": 200, "voyage": "intra_eea"}]}
+
+
+def test_keyless_eu_ets_refuses_rather_than_guessing(monkeypatch):
+    monkeypatch.delenv("GREENCALCULUS_API_KEY", raising=False)
+    out = ShipEUETSCalculator(api_key=None).invoke(GD1_EX1)
+    assert "needs an API key" in out and "greencalculus.com/developers" in out
+
+
+@pytest.mark.skipif(not os.environ.get("GREENCALCULUS_API_KEY"),
+                    reason="keyed calculation needs GREENCALCULUS_API_KEY")
+def test_keyed_eu_ets_reproduces_the_commission_example():
+    out = ShipEUETSCalculator().invoke(GD1_EX1)
+    assert "651.020 allowances" in out and "652 whole" in out and "2027-09-30" in out
